@@ -358,8 +358,8 @@
       margin-bottom: 4px;
     }
 
-    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-    .grid-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 7px; }
+    .grid-2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; }
     .field { display: flex; flex-direction: column; min-width: 0; }
 
     .input-wrap {
@@ -393,9 +393,18 @@
       font-variant-numeric: tabular-nums;
     }
     input[type="date"] {
-      font-size: 12px;
-      padding: 6px 8px;
+      display: block;
+      width: 100%;
+      min-width: 0;
+      max-width: 100%;
+      font-size: 12.5px;
+      padding: 6px 6px;
+      height: 36px;
+      line-height: 1.2;
       color-scheme: var(--scheme);
+      -webkit-appearance: none;
+      appearance: none;
+      text-align: center;
     }
     input:focus, select:focus {
       border-color: var(--border-focus);
@@ -1161,8 +1170,13 @@
         padding: max(8px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right)) max(14px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));
       }
       .app { padding: 11px; border-radius: 12px; }
-      input[type="number"], input[type="text"], input[type="date"], select, .dropdown-search {
+      input[type="number"], input[type="text"], select, .dropdown-search {
         font-size: 16px;
+      }
+      input[type="date"] {
+        font-size: 13.5px;
+        padding: 6px 4px;
+        height: 38px;
       }
       .nav-tab { padding: 8px 3px; font-size: 12px; }
       .broker-tab { padding: 6px 9px; }
@@ -1628,17 +1642,20 @@
           </div>
         </div>
 
-        <div class="grid-2">
-          <div class="field">
-            <div class="section-label"><span>考試開始日</span></div>
-            <input type="date" id="hStartDate" />
+        <div style="display: flex; flex-direction: column; gap: 4px;">
+          <div class="section-label" style="margin-bottom: 0;">
+            <span>考試日期範圍</span>
+            <span id="hDaysLeftBadge" style="font-family: var(--font-mono); color: var(--accent-bright);"></span>
           </div>
-          <div class="field">
-            <div class="section-label">
-              <span>結束結算日</span>
-              <span id="hDaysLeftBadge" style="font-family: var(--font-mono); color: var(--accent-bright);"></span>
+          <div class="grid-2" style="align-items: end;">
+            <div class="field">
+              <div class="section-label"><span style="white-space: nowrap;">考試開始日</span></div>
+              <input type="date" id="hStartDate" />
             </div>
-            <input type="date" id="hEndDate" />
+            <div class="field">
+              <div class="section-label"><span style="white-space: nowrap;">結束結算日</span></div>
+              <input type="date" id="hEndDate" />
+            </div>
           </div>
         </div>
 
