@@ -1340,6 +1340,17 @@
 
         <div id="sharedTpBox" style="display: flex; flex-direction: column; gap: 6px;">
           <div id="sharedTpRows" style="display: flex; flex-direction: column; gap: 5px;"></div>
+          <!-- Reverse calculate Target Price from Desired PnL (shown only when single target TP1) -->
+          <div id="sharedSingleReverseRow" style="display: none; flex-direction: column; gap: 4px; background: var(--bg-card); border: 1px dashed var(--accent-border); border-radius: 6px; padding: 6px 8px;">
+            <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px;">
+              <span style="font-size: 11px; font-weight: 600; color: var(--text-secondary);">🎯 由盈虧金額反推目標價</span>
+              <div class="input-wrap" style="width: 148px; flex-shrink: 0;">
+                <span class="input-prefix">$</span>
+                <input type="number" id="inputSharedTargetPnl" class="has-prefix" step="any" placeholder="如 500 或 -200" style="padding: 5px 8px 5px 22px; font-size: 12px;" />
+              </div>
+            </div>
+            <span id="sharedReverseHint" style="font-size: 10.5px; color: var(--amber); display: none;"></span>
+          </div>
           <div style="display: flex; justify-content: space-between; align-items: center;">
             <div style="display: flex; gap: 6px; align-items: center;">
               <button type="button" id="btnAddSharedTp" class="btn-outline" style="padding: 3px 8px; font-size: 11px;">+ 加目標價</button>
@@ -2708,6 +2719,64 @@
         return (!ord.symbol || ord.symbol === '__TOP__') ? state.selectedSymbol : ord.symbol;
       }
 
+      function inferPriceDecimals(sym, entryStrings) {
+        let maxDec = 0;
+        entryStrings.forEach((s) => {
+          const str = String(s || '').trim();
+          const idx = str.indexOf('.');
+          if (idx !== -1) maxDec = Math.max(maxDec, str.length - idx - 1);
+        });
+        const pv = sym ? sym.defaultUsdPerPoint : 1;
+        const baseDec = pv >= 10000 ? 5 : (pv >= 500 && pv < 10000 ? 3 : 2);
+        return Math.min(6, Math.max(maxDec, baseDec));
+      }
+
+      function solveTargetPriceFromPnl(ordersSubset, pct, desiredPnl, broker) {
+        const ratio = (parseFloat(pct) || 0) / 100;
+        if (ratio <= 0 || !Number.isFinite(desiredPnl)) return { ok: false, reason: 'invalid' };
+        let A = 0;
+        let B = 0;
+        let validOrders = 0;
+        const entryStrs = [];
+        let sampleSym = null;
+
+        ordersSubset.forEach((o) => {
+          const lots = parseFloat(o.lots);
+          const entry = parseFloat(o.entry);
+          if (Number.isFinite(lots) && lots > 0 && Number.isFinite(entry)) {
+            const sym = findSymbol(getOrderSymbolCode(o));
+            const pv = getPointVal(broker, sym);
+            if (!Number.isFinite(pv) || pv <= 0) return;
+            const dir = o.side === 'BUY' ? 1 : -1;
+            const w = dir * lots * ratio * pv;
+            A += w;
+            B += w * entry;
+            validOrders += 1;
+            entryStrs.push(o.entry);
+            if (!sampleSym) sampleSym = sym;
+          }
+        });
+
+        if (validOrders === 0) return { ok: false, reason: 'no_orders' };
+        if (Math.abs(A) < 1e-12) return { ok: false, reason: 'zero_net' };
+
+        const target = (desiredPnl + B) / A;
+        const dec = inferPriceDecimals(sampleSym, entryStrs);
+        return { ok: true, priceStr: target.toFixed(dec) };
+      }
+
+      function autoBalanceTp1Pct(tps, editedIdx) {
+        if (editedIdx > 0 && tps.length > 1) {
+          let otherSum = 0;
+          for (let i = 1; i < tps.length; i++) {
+            otherSum += (Number(tps[i].pct) || 0);
+          }
+          tps[0].pct = Math.max(0, Number((100 - otherSum).toFixed(2)));
+          return true;
+        }
+        return false;
+      }
+
       function renderPnlOrders() {
         const list = $('pnlOrdersList');
         list.innerHTML = '';
@@ -2831,6 +2900,16 @@
             const tpWrap = document.createElement('div');
             tpWrap.style.cssText = 'border-top:1px dashed var(--border);padding-top:6px;display:flex;flex-direction:column;gap:5px;';
 
+            let tp1PctInput = null;
+            let tp1PriceInput = null;
+            const pctLbl = document.createElement('span');
+
+            const refreshOrdPctLbl = () => {
+              const s = Number(ord.tps.reduce((a, t) => a + (Number(t.pct) || 0), 0).toFixed(2));
+              pctLbl.className = s > 100 ? 'text-red' : (s === 100 ? 'text-green' : 'text-amber');
+              pctLbl.textContent = `減倉合計 ${s}%` + (s > 100 ? ' (超100%!)' : '');
+            };
+
             ord.tps.forEach((tp, tpIdx) => {
               const row = document.createElement('div');
               row.className = 'tp-row';
@@ -2843,13 +2922,20 @@
               pIn.type = 'number'; pIn.step = 'any'; pIn.placeholder = `目標價 TP${tpIdx + 1}`;
               pIn.value = tp.price;
               pIn.style.padding = '5px 8px'; pIn.style.fontSize = '12px';
+              if (tpIdx === 0) tp1PriceInput = pIn;
               pIn.addEventListener('input', () => { tp.price = pIn.value; saveState(); calcPnl(); });
 
               const pctWrap = document.createElement('div');
               pctWrap.className = 'input-wrap';
               pctWrap.innerHTML = `<input type="number" class="has-suffix" min="0" max="100" step="5" value="${escapeHtml(tp.pct)}" style="padding:5px 22px 5px 7px;font-size:12px;" /><span class="input-suffix">%</span>`;
-              pctWrap.querySelector('input').addEventListener('input', (e) => {
+              const pctIn = pctWrap.querySelector('input');
+              if (tpIdx === 0) tp1PctInput = pctIn;
+              pctIn.addEventListener('input', (e) => {
                 tp.pct = parseFloat(e.target.value) || 0;
+                if (autoBalanceTp1Pct(ord.tps, tpIdx) && tp1PctInput) {
+                  tp1PctInput.value = ord.tps[0].pct;
+                }
+                refreshOrdPctLbl();
                 saveState();
                 calcPnl();
               });
@@ -2860,7 +2946,13 @@
               delTp.textContent = ord.tps.length > 1 ? '×' : '';
               delTp.disabled = ord.tps.length <= 1;
               delTp.addEventListener('click', () => {
+                const removedPct = Number(ord.tps[tpIdx].pct) || 0;
                 ord.tps.splice(tpIdx, 1);
+                if (tpIdx > 0 && ord.tps.length >= 1) {
+                  ord.tps[0].pct = Math.min(100, Number(((Number(ord.tps[0].pct) || 0) + removedPct).toFixed(2)));
+                } else if (ord.tps.length === 1) {
+                  ord.tps[0].pct = 100;
+                }
                 saveState();
                 renderPnlOrders();
                 calcPnl();
@@ -2870,15 +2962,49 @@
               tpWrap.appendChild(row);
             });
 
+            // Single-target reverse PnL -> Target Price for this individual order
+            if (ord.tps.length === 1) {
+              const revRow = document.createElement('div');
+              revRow.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:6px;background:var(--bg-card);border:1px dashed var(--accent-border);border-radius:6px;padding:4px 7px;';
+              const revLbl = document.createElement('span');
+              revLbl.style.cssText = 'font-size:10.5px;color:var(--text-secondary);font-weight:600;';
+              revLbl.textContent = '🎯 盈虧反推目標價';
+              const revWrap = document.createElement('div');
+              revWrap.className = 'input-wrap';
+              revWrap.style.width = '126px';
+              revWrap.innerHTML = `<span class="input-prefix">$</span><input type="number" class="has-prefix indiv-rev-pnl" data-ord-id="${escapeHtml(ord.id)}" step="any" placeholder="目標盈虧" style="padding:4px 6px 4px 20px;font-size:11.5px;" />`;
+              const revIn = revWrap.querySelector('input');
+              revIn.addEventListener('input', () => {
+                const desired = parseFloat(revIn.value);
+                if (revIn.value.trim() === '' || !Number.isFinite(desired)) {
+                  ord.tps[0].price = '';
+                  if (tp1PriceInput) tp1PriceInput.value = '';
+                  saveState();
+                  calcPnl();
+                  return;
+                }
+                const res = solveTargetPriceFromPnl([ord], ord.tps[0].pct, desired, getActiveBroker());
+                if (res.ok) {
+                  ord.tps[0].price = res.priceStr;
+                  if (tp1PriceInput) tp1PriceInput.value = res.priceStr;
+                  saveState();
+                  calcPnl();
+                }
+              });
+              revRow.appendChild(revLbl);
+              revRow.appendChild(revWrap);
+              tpWrap.appendChild(revRow);
+            }
+
             const tpFoot = document.createElement('div');
             tpFoot.style.cssText = 'display:flex;justify-content:space-between;align-items:center;font-size:10.5px;';
-            const sumPct = ord.tps.reduce((a, t) => a + (Number(t.pct) || 0), 0);
             if (ord.tps.length < 4) {
               const addTpBtn = document.createElement('button');
               addTpBtn.type = 'button';
               addTpBtn.className = 'btn-link';
               addTpBtn.textContent = `+ 加 TP${ord.tps.length + 1}`;
               addTpBtn.addEventListener('click', () => {
+                const sumPct = ord.tps.reduce((a, t) => a + (Number(t.pct) || 0), 0);
                 const rem = Math.max(0, 100 - sumPct);
                 ord.tps.push({ price: '', pct: rem });
                 saveState();
@@ -2889,10 +3015,8 @@
             } else {
               tpFoot.appendChild(document.createElement('span'));
             }
-            const pctLbl = document.createElement('span');
             pctLbl.style.fontFamily = 'var(--font-mono)';
-            pctLbl.className = sumPct > 100 ? 'text-red' : (sumPct === 100 ? 'text-green' : 'text-amber');
-            pctLbl.textContent = `減倉合計 ${sumPct}%` + (sumPct > 100 ? ' (超100%!)' : '');
+            refreshOrdPctLbl();
             tpFoot.appendChild(pctLbl);
             tpWrap.appendChild(tpFoot);
             card.appendChild(tpWrap);
@@ -2914,6 +3038,9 @@
 
         const container = $('sharedTpRows');
         container.innerHTML = '';
+        let tp1PctInput = null;
+        let tp1PriceInput = null;
+
         state.pnl.sharedTps.forEach((tp, idx) => {
           const row = document.createElement('div');
           row.className = 'tp-row';
@@ -2926,8 +3053,13 @@
           pIn.type = 'number'; pIn.step = 'any'; pIn.placeholder = `目標價 TP${idx + 1}`;
           pIn.value = tp.price;
           pIn.style.padding = '6px 8px'; pIn.style.fontSize = '12.5px';
+          if (idx === 0) {
+            pIn.id = 'sharedTp1PriceInput';
+            tp1PriceInput = pIn;
+          }
           pIn.addEventListener('input', () => {
             tp.price = pIn.value;
+            $('sharedReverseHint').style.display = 'none';
             saveState();
             calcPnl();
           });
@@ -2935,8 +3067,13 @@
           const pctWrap = document.createElement('div');
           pctWrap.className = 'input-wrap';
           pctWrap.innerHTML = `<input type="number" class="has-suffix" min="0" max="100" step="5" value="${escapeHtml(tp.pct)}" style="padding:6px 22px 6px 8px;font-size:12.5px;" /><span class="input-suffix">%</span>`;
-          pctWrap.querySelector('input').addEventListener('input', (e) => {
+          const pctIn = pctWrap.querySelector('input');
+          if (idx === 0) tp1PctInput = pctIn;
+          pctIn.addEventListener('input', (e) => {
             tp.pct = parseFloat(e.target.value) || 0;
+            if (autoBalanceTp1Pct(state.pnl.sharedTps, idx) && tp1PctInput) {
+              tp1PctInput.value = state.pnl.sharedTps[0].pct;
+            }
             saveState();
             updateSharedTpPctStatus();
             calcPnl();
@@ -2948,7 +3085,13 @@
           del.textContent = state.pnl.sharedTps.length > 1 ? '×' : '';
           del.disabled = state.pnl.sharedTps.length <= 1;
           del.addEventListener('click', () => {
+            const removedPct = Number(state.pnl.sharedTps[idx].pct) || 0;
             state.pnl.sharedTps.splice(idx, 1);
+            if (idx > 0 && state.pnl.sharedTps.length >= 1) {
+              state.pnl.sharedTps[0].pct = Math.min(100, Number(((Number(state.pnl.sharedTps[0].pct) || 0) + removedPct).toFixed(2)));
+            } else if (state.pnl.sharedTps.length === 1) {
+              state.pnl.sharedTps[0].pct = 100;
+            }
             saveState();
             renderSharedTpBox();
             calcPnl();
@@ -2958,16 +3101,56 @@
           container.appendChild(row);
         });
 
+        // Show single-target reverse PnL input ONLY when there is 1 shared target
+        const isSingleShared = state.pnl.sharedTps.length === 1;
+        $('sharedSingleReverseRow').style.display = isSingleShared ? 'flex' : 'none';
+        $('sharedReverseHint').style.display = 'none';
+
         $('btnAddSharedTp').style.display = state.pnl.sharedTps.length < 4 ? 'inline-block' : 'none';
         updateSharedTpPctStatus();
       }
 
       function updateSharedTpPctStatus() {
-        const sum = state.pnl.sharedTps.reduce((a, t) => a + (Number(t.pct) || 0), 0);
+        const sum = Number(state.pnl.sharedTps.reduce((a, t) => a + (Number(t.pct) || 0), 0).toFixed(2));
         const el = $('sharedTpPctStatus');
         el.className = sum > 100 ? 'text-red' : (sum === 100 ? 'text-green' : 'text-amber');
-        el.textContent = `減倉合計 ${sum}%` + (sum > 100 ? ' (超過100%!)' : (sum < 100 ? ` (留倉 ${100 - sum}%)` : ''));
+        el.textContent = `減倉合計 ${sum}%` + (sum > 100 ? ' (超過100%!)' : (sum < 100 ? ` (留倉 ${Number((100 - sum).toFixed(2))}%)` : ''));
       }
+
+      $('inputSharedTargetPnl').addEventListener('input', () => {
+        const inp = $('inputSharedTargetPnl');
+        const hint = $('sharedReverseHint');
+        const tp1 = state.pnl.sharedTps[0];
+        const tp1PriceEl = $('sharedTp1PriceInput');
+        if (!tp1) return;
+
+        if (inp.value.trim() === '') {
+          tp1.price = '';
+          if (tp1PriceEl) tp1PriceEl.value = '';
+          hint.style.display = 'none';
+          saveState();
+          calcPnl();
+          return;
+        }
+
+        const desired = parseFloat(inp.value);
+        if (!Number.isFinite(desired)) return;
+
+        const sharedOrders = state.pnl.orders.filter((o) => !o.symbol || o.symbol === '__TOP__');
+        const res = solveTargetPriceFromPnl(sharedOrders, tp1.pct, desired, getActiveBroker());
+        if (res.ok) {
+          tp1.price = res.priceStr;
+          if (tp1PriceEl) tp1PriceEl.value = res.priceStr;
+          hint.style.display = 'none';
+          saveState();
+          calcPnl();
+        } else {
+          hint.textContent = res.reason === 'zero_net'
+            ? '⚠ 多空淨手數為 0，無法由盈虧反推目標價'
+            : '請先喺上方輸入持倉單嘅手數同入場價';
+          hint.style.display = 'block';
+        }
+      });
 
       function calcPnl() {
         const broker = getActiveBroker();
@@ -2995,6 +3178,8 @@
           (validAvg && totalLots > 0 ? ` · 均價 ${(weightedSum / totalLots).toFixed(2)}` : '');
 
         let grandTotal = 0;
+        let sharedGroupTotal = 0;
+        let hasSharedValid = false;
         let hasAnyValid = false;
         const rowsHtml = [];
 
@@ -3024,7 +3209,21 @@
             }
           });
 
-          if (ordValid) grandTotal += ordSum;
+          if (ordValid) {
+            grandTotal += ordSum;
+            if (usesShared) {
+              sharedGroupTotal += ordSum;
+              hasSharedValid = true;
+            }
+          }
+
+          // Sync individual single-target reverse PnL input when not actively editing it
+          if (!usesShared && tps.length === 1) {
+            const revEl = document.querySelector(`.indiv-rev-pnl[data-ord-id="${ord.id}"]`);
+            if (revEl && document.activeElement !== revEl) {
+              revEl.value = ordValid ? ordSum.toFixed(2) : '';
+            }
+          }
 
           rowsHtml.push({
             idx: idx + 1,
@@ -3036,6 +3235,14 @@
             tpCells
           });
         });
+
+        // Sync shared single-target reverse PnL input when not actively editing it
+        if (isShared && state.pnl.sharedTps.length === 1) {
+          const revSharedEl = $('inputSharedTargetPnl');
+          if (revSharedEl && document.activeElement !== revSharedEl) {
+            revSharedEl.value = hasSharedValid ? sharedGroupTotal.toFixed(2) : '';
+          }
+        }
 
         const grandUsdEl = $('pnlGrandUsd');
         const grandPctEl = $('pnlGrandPct');
